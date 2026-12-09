@@ -1212,3 +1212,87 @@ TEST_CASE ("the amp lfo modulates the gain")
     REQUIRE (maximum > 1.5f);
     REQUIRE (minimum < 0.5f);
 }
+
+// M3-01 R3 S1-1: a HOLD-delay note must actually sound once its countdown ends
+// (D6: countdown -> sound -> release tail). Releasing on the very first sample
+// after the countdown leaves the A-ENV one attack sample into its attack, which
+// is inaudible for any realistic T1.
+TEST_CASE ("a HOLD note sounds after the countdown before it releases")
+{
+    auto tone = makeDefaultTone();
+    tone.wg.toneDelayMode = 1;   // HOLD
+    tone.wg.toneDelayTime = 64.0f;
+
+    ToneFixture fixture (tone, makeZoneSet (makeDcSample (0.5f, 24000)));   // constant level, no phase luck
+    ToneVoice voice;
+    voice.prepare (kSampleRate);
+    voice.startNote (fixture.get(), 0, 60, 1.0f, 1);
+    voice.release();   // the note-off starts the countdown
+
+    const auto mappedMs = Calibration::kToneDelayMinMs
+                          * std::pow (Calibration::kToneDelayMaxMs / Calibration::kToneDelayMinMs,
+                                      (double) 64.0f / 127.0);
+    const auto delaySamples = (int) std::lround (mappedMs * kSampleRate / 1000.0);
+
+    REQUIRE (rms (renderVoice (voice, delaySamples)) == 0.0f);   // silent while waiting
+
+    float peak = 0.0f;
+
+    for (int i = 0; i < 400 && ! voice.finished(); ++i)
+    {
+        if (i % 16 == 0)
+            voice.beginBlock();
+
+        voice.updateModulators();
+        peak = std::max (peak, std::abs (voice.processTVA (voice.processTVF (voice.processWG()))));
+    }
+
+    CHECK (peak > 0.2f);                     // a real attack, not a one-sample blip
+    CHECK (samplesUntilFinished (voice) < 100000);   // and it still frees itself
+}
+
+// M3-01 R3 S2-8: a voice that is being stolen must keep its kill fade even when
+// the HOLD countdown expires while it is fading.
+TEST_CASE ("a killed HOLD voice keeps fading when the countdown ends")
+{
+    auto tone = makeDefaultTone();
+    tone.wg.toneDelayMode = 1;   // HOLD
+    tone.wg.toneDelayTime = 1.0f;   // ~1 ms countdown, far shorter than the 5 ms kill fade
+
+    ToneFixture fixture (tone, makeZoneSet (makeSineSample()));
+    ToneVoice voice;
+    voice.prepare (kSampleRate);
+    voice.startNote (fixture.get(), 0, 60, 1.0f, 1);
+    voice.release();   // countdown starts
+    voice.kill();
+    REQUIRE (voice.state() == ToneVoice::State::KillFading);
+
+    const auto mappedMs = Calibration::kToneDelayMinMs
+                          * std::pow (Calibration::kToneDelayMaxMs / Calibration::kToneDelayMinMs,
+                                      (double) 1.0f / 127.0);
+    const auto delaySamples = (int) std::lround (mappedMs * kSampleRate / 1000.0);
+
+    // Countdown plus the 1 ms A-ENV attack: the release condition is now met,
+    // while the 5 ms kill fade is still running.
+    const auto checkAfter = delaySamples + 120;
+
+    for (int i = 0; i < checkAfter; ++i)
+    {
+        voice.updateModulators();
+        (void) voice.processTVA (voice.processTVF (voice.processWG()));
+    }
+
+    CHECK (voice.state() == ToneVoice::State::KillFading);
+
+    int count = checkAfter;
+
+    while (! voice.finished() && count < 100000)
+    {
+        voice.updateModulators();
+        (void) voice.processTVA (voice.processTVF (voice.processWG()));
+        ++count;
+    }
+
+    CHECK (voice.state() == ToneVoice::State::Free);
+    CHECK (count <= (int) std::ceil (Calibration::kKillFadeMs * kSampleRate / 1000.0) + 2);
+}

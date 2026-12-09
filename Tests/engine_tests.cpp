@@ -702,3 +702,54 @@ TEST_CASE ("pitch bend and aftertouch events keep the engine rendering")
 
     REQUIRE (buffer.buffers[0].getMagnitude (0, 0, 512) > 0.001f);
 }
+
+// M3-01 R3 S2-5: the engine glue for ADR-018 - report the active runtime id
+// while idle, keep reporting the id captured by a live note even after a newer
+// runtime is published, and report nothing without a reclaimer.
+TEST_CASE ("the engine reports the oldest runtime in use to the reclaimer")
+{
+    EngineRuntime activeRuntime;
+    SynthEngine engine;
+    engine.prepare (kSampleRate, 512);
+    engine.setParamSnapshotSource (nullptr, &activeRuntime.reclaimer);
+
+    BusFixture buffer (512);
+    const MidiBuffer empty;
+
+    // Idle: the active runtime id.
+    engine.process (buffer.makeBusBuffers(), empty, 512);
+    CHECK (activeRuntime.reclaimer.oldestAssetInUse() == activeRuntime.runtime->id);
+
+    // A held note captures the runtime it started with.
+    MidiBuffer noteOn;
+    noteOn.addEvent (MidiMessage::noteOn (1, 60, 1.0f), 0);
+    engine.process (buffer.makeBusBuffers(), noteOn, 512);
+
+    auto newer = std::make_shared<PatchRuntime>();
+    newer->snapshot.tones[0] = makeRuntimeTone();
+    newer->zoneSets[0] = activeRuntime.runtime->zoneSets[0];
+    newer->rawZoneSets[0] = activeRuntime.runtime->rawZoneSets[0];
+    activeRuntime.reclaimer.publish (newer);
+
+    REQUIRE (newer->id > activeRuntime.runtime->id);
+
+    // The live note still references the older runtime: the report must not jump.
+    engine.process (buffer.makeBusBuffers(), empty, 512);
+    CHECK (activeRuntime.reclaimer.oldestAssetInUse() == activeRuntime.runtime->id);
+
+    // Once the note is gone the report follows the active runtime again.
+    MidiBuffer noteOff;
+    noteOff.addEvent (MidiMessage::noteOff (1, 60), 0);
+    engine.process (buffer.makeBusBuffers(), noteOff, 512);
+    engine.process (buffer.makeBusBuffers(), empty, 512);
+    CHECK (activeRuntime.reclaimer.oldestAssetInUse() == newer->id);
+
+    // No reclaimer: nothing is reported and the engine stays silent.
+    SynthEngine bare;
+    bare.prepare (kSampleRate, 512);
+    bare.setParamSnapshotSource (nullptr, nullptr);
+
+    BusFixture bareBuffer (512);
+    bare.process (bareBuffer.makeBusBuffers(), noteOn, 512);
+    CHECK (bareBuffer.buffers[0].getMagnitude (0, 0, 512) == 0.0f);
+}

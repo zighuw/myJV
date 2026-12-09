@@ -432,3 +432,149 @@ TEST_CASE ("the APVTS to bus full chain renders host midi (R4-M6)")
 
     REQUIRE (bus.buffers[0].getMagnitude (0, 0, 512) > 0.01f);
 }
+
+// M3-01 R3 S2-1: a stolen voice keeps reading its captured runtime while it
+// fades, so that runtime id must stay in the oldest report (ADR-018).
+TEST_CASE ("oldestRuntimeIdInUse keeps reporting a runtime whose stolen voice is fading")
+{
+    AssetReclaimer reclaimer;
+
+    const auto publish = [&reclaimer] (int mappedTones)
+    {
+        auto runtime = std::make_shared<PatchRuntime>();
+        auto zones = makeZoneSet (makeSample());
+
+        for (int tone = 0; tone < mappedTones; ++tone)
+        {
+            runtime->snapshot.tones[tone] = makeTone();
+            runtime->zoneSets[tone] = zones;
+            runtime->rawZoneSets[tone] = zones.get();
+        }
+
+        reclaimer.publish (runtime);
+        return runtime;
+    };
+
+    auto runtimeA = publish (2);   // two voices per note
+    auto runtimeB = publish (1);   // one voice per note
+
+    REQUIRE (runtimeA->id == 1);
+    REQUIRE (runtimeB->id == 2);
+
+    VoiceManager manager;
+    manager.prepare (kSampleRate);
+
+    REQUIRE (manager.startNote (*runtimeA, 100, 100, 0, 1) == 2);   // the oldest note
+
+    for (int i = 0; i < kMaxVoices - 2; ++i)
+        REQUIRE (manager.startNote (*runtimeB, i, 100, 0, (std::uint64_t) i + 2) == 1);
+
+    REQUIRE (manager.activeVoiceCount() == kMaxVoices);
+
+    // Full pool: the new note steals the oldest note (on A). It needs one voice,
+    // so one of A's two voices is taken over and the other keeps fading.
+    REQUIRE (manager.startNote (*runtimeB, 127, 100, 0, 9999) == 1);
+    REQUIRE (activeNotesWithMidiNote (manager, 100) == 0);
+
+    // No note references A any more, but its fading voice still does.
+    CHECK (manager.oldestRuntimeIdInUse() == 1);
+
+    BusFixture bus (512);
+    manager.beginBlock();
+    manager.render (bus.make(), 0, 512);   // the 5 ms kill fade completes
+
+    CHECK (manager.oldestRuntimeIdInUse() == 2);
+}
+
+// M3-01 R3 S2-2: once one voice of a multi-voice note has finished, its slot may
+// be handed to a new note; the old note must no longer touch that slot.
+TEST_CASE ("a note with a finished voice does not release a newer note's voice")
+{
+    AssetReclaimer reclaimer;
+
+    auto twoTone = std::make_shared<PatchRuntime>();
+    twoTone->snapshot.tones[0] = makeTone();
+    twoTone->snapshot.tones[1] = makeTone();
+
+    auto looping = makeZoneSet (makeSample (48000));
+    twoTone->zoneSets[0] = looping;
+    twoTone->rawZoneSets[0] = looping.get();
+
+    auto oneShot = std::make_shared<ZoneSet>();
+    {
+        Zone zone;
+        zone.sample = makeSample (200);
+        zone.keyLow = 0;
+        zone.keyHigh = 127;
+        zone.velLow = 1;
+        zone.velHigh = 127;
+        zone.loopMode = LoopMode::Off;
+        oneShot->zones.push_back (zone);
+    }
+
+    twoTone->zoneSets[1] = oneShot;
+    twoTone->rawZoneSets[1] = oneShot.get();
+    reclaimer.publish (twoTone);
+
+    auto oneTone = std::make_shared<PatchRuntime>();
+    oneTone->snapshot.tones[0] = makeTone();
+    oneTone->zoneSets[0] = looping;
+    oneTone->rawZoneSets[0] = looping.get();
+    reclaimer.publish (oneTone);
+
+    VoiceManager manager;
+    manager.prepare (kSampleRate);
+
+    REQUIRE (manager.startNote (*twoTone, 60, 100, 0, 1) == 2);
+
+    BusFixture bus (512);
+    manager.beginBlock();
+    manager.render (bus.make(), 0, 512);   // the one-shot voice ends
+
+    REQUIRE (manager.activeVoiceCount() == 1);   // tone 2 finished, tone 1 loops
+
+    // The freed slot is handed to a new note.
+    REQUIRE (manager.startNote (*oneTone, 72, 100, 0, 2) == 1);
+    REQUIRE (manager.activeVoiceCount() == 2);
+
+    // Releasing the old note must not touch the new note's voice.
+    manager.releaseNote (60, 0);
+    manager.beginBlock();
+    manager.render (bus.make(), 0, 512);
+
+    CHECK (activeNotesWithMidiNote (manager, 72) == 1);
+    CHECK (manager.activeVoiceCount() == 1);
+}
+
+// M3-01 R3 S2-3: tones without a zone set can never start a voice, so they must
+// not count towards the voice demand (otherwise a nearly full pool steals notes
+// for voices that will never sound).
+TEST_CASE ("a note only claims voices for tones that have a zone set")
+{
+    auto runtime = std::make_shared<PatchRuntime>();
+
+    for (int tone = 0; tone < kNumTones; ++tone)
+        runtime->snapshot.tones[tone] = makeTone();   // every tone switch on
+
+    auto zones = makeZoneSet (makeSample());
+    runtime->zoneSets[0] = zones;
+    runtime->rawZoneSets[0] = zones.get();   // tones 2..4 have no zone set
+
+    AssetReclaimer reclaimer;
+    reclaimer.publish (runtime);
+
+    VoiceManager manager;
+    manager.prepare (kSampleRate);
+
+    for (int i = 0; i < kMaxVoices - 1; ++i)
+        REQUIRE (manager.startNote (*runtime, i, 100, 0, (std::uint64_t) i + 1) == 1);
+
+    REQUIRE (manager.activeVoiceCount() == kMaxVoices - 1);
+    REQUIRE (manager.hardTakeoverCount() == 0);
+
+    // One free voice is enough: nothing may be stolen.
+    REQUIRE (manager.startNote (*runtime, 127, 100, 0, 9999) == 1);
+    CHECK (manager.activeVoiceCount() == kMaxVoices);
+    CHECK (manager.activeNoteCount() == kMaxVoices);
+    CHECK (manager.hardTakeoverCount() == 0);
+}
