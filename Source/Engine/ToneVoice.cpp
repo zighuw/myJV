@@ -493,11 +493,15 @@ void ToneVoice::updateModulators() noexcept
 
     activeGain = gain;
 
-    // M3-01 (D6 / R4-M1): a HOLD-delay note sounds once its countdown ends and
-    // then releases its envelopes (the exact tail shape is refined in M4-06).
-    // Repeated note-offs never reach this voice: VoiceManager forwards the first
-    // release only, so the countdown can no longer be cancelled from here.
-    if (startOnNoteOff && ! holdReleaseApplied)
+    // M3-01 (D6 / R4-M1) + R3 S1-1/S2-8: a HOLD-delay note sounds once its
+    // countdown ends; the envelopes are released after the attack has played
+    // (the exact tail shape is refined in M4-06). Releasing on the first sample
+    // after the countdown would leave the A-ENV one attack sample in, which is
+    // inaudible. Repeated note-offs never reach this voice: VoiceManager forwards
+    // the first release only, so the countdown can no longer be cancelled from
+    // here. A voice that is being stolen keeps its kill fade.
+    if (startOnNoteOff && ! holdReleaseApplied && voiceState == State::Active
+        && aEnv.stage() != Envelope::Stage::Attack)
     {
         holdReleaseApplied = true;
         aEnv.release();

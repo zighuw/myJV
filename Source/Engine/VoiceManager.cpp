@@ -37,6 +37,7 @@ void VoiceManager::reset() noexcept
     {
         voiceNote[i] = -1;
         voiceKillSeq[i] = 0;
+        voiceRuntimeId[i] = 0;
     }
 
     orderCounter = 0;
@@ -61,11 +62,37 @@ void VoiceManager::refreshFinishedVoices() noexcept
 {
     for (int i = 0; i < kMaxVoices; ++i)
         if (voiceNote[i] >= 0 && voices[i].finished())
+        {
             voiceNote[i] = -1;
+            voiceRuntimeId[i] = 0;
+        }
 
+    // Drop finished slots from the notes that still hold live voices, so a slot
+    // that is handed to a new note is never released, killed or measured by its
+    // previous owner (R3 S2-2).
     for (auto& note : notes)
-        if (note.active && ! noteHasLiveVoice (note))
+    {
+        if (! note.active)
+            continue;
+
+        int kept = 0;
+
+        for (int i = 0; i < note.voiceCount; ++i)
+        {
+            const auto slot = note.voiceIndex[i];
+
+            if (slot >= 0 && ! voices[slot].finished())
+                note.voiceIndex[kept++] = slot;
+        }
+
+        for (int i = kept; i < Note::kMaxVoicesPerNote; ++i)
+            note.voiceIndex[i] = -1;
+
+        note.voiceCount = kept;
+
+        if (kept == 0)
             note = Note {};
+    }
 }
 
 // RT-safe
@@ -218,12 +245,14 @@ int VoiceManager::startNote (const PatchRuntime& runtime, int midiNote, int velo
 {
     refreshFinishedVoices();
 
-    // 1. The voice count is fixed at Note-On from the enabled tones.
+    // 1. The voice count is fixed at Note-On from the enabled tones. A tone
+    // without a zone set can never start a voice (ToneVoice::startNote), so it
+    // must not count towards the demand (R3 S2-3).
     int enabledTones[kNumTones];
     int numTones = 0;
 
     for (int tone = 0; tone < kNumTones; ++tone)
-        if (runtime.snapshot.tones[tone].wg.toneSwitch)
+        if (runtime.snapshot.tones[tone].wg.toneSwitch && runtime.rawZoneSets[tone] != nullptr)
             enabledTones[numTones++] = tone;
 
     if (numTones == 0)
@@ -248,7 +277,8 @@ int VoiceManager::startNote (const PatchRuntime& runtime, int midiNote, int velo
         noteIndex = victim;
     }
 
-    // 3. Steal notes until enough voices are free or fading.
+    // 3. Steal notes until enough voices are free or fading. A killed note is
+    // reset, so it can never be selected twice and the loop always terminates.
     while (countFreeVoices() + countKillFadingVoices() < numTones)
     {
         const auto victim = selectVictim (noteIndex, policy);
@@ -293,10 +323,12 @@ int VoiceManager::startNote (const PatchRuntime& runtime, int midiNote, int velo
             // Tone switch off, no zone or no sample: the slot was not really used
             // (R4-M5), so it is not kept and the note does not hold a silent voice.
             voiceNote[slot] = -1;
+            voiceRuntimeId[slot] = 0;
             continue;
         }
 
         voiceNote[slot] = noteIndex;
+        voiceRuntimeId[slot] = runtime.id;
         note.voiceIndex[assigned++] = slot;
     }
 
@@ -367,7 +399,7 @@ void VoiceManager::beginBlock() noexcept
         auto level = 0.0f;
 
         for (int i = 0; i < note.voiceCount; ++i)
-            if (note.voiceIndex[i] >= 0)
+            if (note.voiceIndex[i] >= 0 && ! voices[note.voiceIndex[i]].finished())
                 level = std::max (level, voices[note.voiceIndex[i]].currentGain());
 
         note.level = level;
@@ -411,7 +443,9 @@ void VoiceManager::render (const BusBuffers& buses, int startSample, int numSamp
     }
 }
 
-// RT-safe
+// RT-safe. ADR-018: the smallest runtime id referenced by a live note *or* a
+// live voice. A stolen voice keeps reading its captured runtime while it fades,
+// so its id stays in the report even though its note is gone (R3 S2-1).
 std::uint64_t VoiceManager::oldestRuntimeIdInUse() const noexcept
 {
     std::uint64_t oldest = 0;
@@ -425,9 +459,19 @@ std::uint64_t VoiceManager::oldestRuntimeIdInUse() const noexcept
             oldest = note.runtimeId;
     }
 
+    for (int i = 0; i < kMaxVoices; ++i)
+    {
+        if (voices[i].finished() || voiceRuntimeId[i] == 0)
+            continue;
+
+        if (oldest == 0 || voiceRuntimeId[i] < oldest)
+            oldest = voiceRuntimeId[i];
+    }
+
     return oldest;
 }
 
+// RT-safe
 int VoiceManager::activeNoteCount() const noexcept
 {
     int count = 0;
@@ -438,6 +482,7 @@ int VoiceManager::activeNoteCount() const noexcept
     return count;
 }
 
+// RT-safe
 int VoiceManager::activeVoiceCount() const noexcept
 {
     int count = 0;
@@ -448,6 +493,7 @@ int VoiceManager::activeVoiceCount() const noexcept
     return count;
 }
 
+// RT-safe
 std::uint64_t VoiceManager::modulationUpdateCount() const noexcept
 {
     std::uint64_t count = 0;

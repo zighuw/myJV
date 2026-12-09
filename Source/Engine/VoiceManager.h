@@ -53,16 +53,20 @@ public:
     // runtime id when idle (ADR-018).
     std::uint64_t oldestRuntimeIdInUse() const noexcept;
 
+    // RT-safe
     int activeNoteCount() const noexcept;
+
+    // RT-safe
     int activeVoiceCount() const noexcept;
 
-    // Diagnostics (M2-05 contract): one updateModulators() per rendered sample
-    // per sounding voice, summed across the pool.
+    // RT-safe. Diagnostics (M2-05 contract): one updateModulators() per rendered
+    // sample per sounding voice, summed across the pool.
     std::uint64_t modulationUpdateCount() const noexcept;
 
-    // Diagnostics: number of still-fading voices reused by hard take-over.
+    // RT-safe. Diagnostics: number of still-fading voices reused by hard take-over.
     int hardTakeoverCount() const noexcept { return hardTakeovers; }
 
+    // RT-safe
     const Note& note (int index) const noexcept { return notes[index]; }
 
 private:
@@ -81,6 +85,7 @@ private:
     Note notes[kMaxNotes];
 
     int voiceNote[kMaxVoices] {};               // owning note index, -1 = unowned
+    std::uint64_t voiceRuntimeId[kMaxVoices] {}; // runtime captured by each voice (ADR-018)
     std::uint64_t voiceKillSeq[kMaxVoices] {};  // kill order (oldest KillFading first)
     std::uint64_t orderCounter = 0;
     std::uint64_t killCounter = 0;

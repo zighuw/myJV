@@ -8,6 +8,7 @@
 #include "Plugin/SamplerUiHelpers.h"
 
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -75,6 +76,27 @@ void pumpMessages (int milliseconds)
         messageManager->runDispatchLoopUntil (milliseconds);
 }
 
+// Pumps the message thread until the predicate holds or the timeout expires, so
+// the tests never depend on a fixed number of 10 Hz timer ticks or on how long
+// the background scan takes (M3-01 R3 S2-6).
+bool pumpUntil (const std::function<bool()>& predicate, int timeoutMs)
+{
+    if (auto* messageManager = MessageManager::getInstanceWithoutCreating())
+    {
+        const auto deadline = Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+
+        while (Time::getMillisecondCounter() < deadline)
+        {
+            if (predicate())
+                return true;
+
+            messageManager->runDispatchLoopUntil (10);
+        }
+    }
+
+    return predicate();
+}
+
 float renderNoteOn (MyJVProcessor& processor, int midiNote)
 {
     AudioBuffer<float> buffer (6, 512);
@@ -106,9 +128,7 @@ TEST_CASE ("processor publishes an imported sample and renders host midi (C1)")
     library.addSample (entry.fileHash, makeSample());
     library.setEntries ({ entry });
 
-    pumpMessages (400);   // let the 10 Hz timer republish the runtime
-
-    REQUIRE (renderNoteOn (processor, 60) > 0.01f);
+    REQUIRE (pumpUntil ([&] { return renderNoteOn (processor, 60) > 0.01f; }, 5000));   // the 10 Hz timer republishes the runtime
 }
 
 // The startup scan indexes files without decoding them, so importing (or lazily
@@ -133,7 +153,7 @@ TEST_CASE ("processor republishes when a sample is decoded for an existing index
     library.setEntries ({ entry });
     REQUIRE (library.findSample (entry.fileHash) == nullptr);
 
-    pumpMessages (300);   // publishes a runtime whose zone resolves to nullptr
+    pumpMessages (300);   // publishes a runtime whose zone resolves to nullptr (not load-bearing: the assertion below holds either way)
     REQUIRE (renderNoteOn (processor, 60) == 0.0f);   // nothing decoded yet
 
     // The import path caches the decoded sample even though the index entry exists
@@ -141,9 +161,7 @@ TEST_CASE ("processor republishes when a sample is decoded for an existing index
     SamplerUi::publishImportedSample (library, entry, makeSample(), false);
     REQUIRE (library.findSample (entry.fileHash) != nullptr);
 
-    pumpMessages (300);   // the sample appearing must rebuild the runtime
-
-    REQUIRE (renderNoteOn (processor, 60) > 0.01f);
+    REQUIRE (pumpUntil ([&] { return renderNoteOn (processor, 60) > 0.01f; }, 5000));   // the sample appearing must rebuild the runtime
 }
 
 // The full user path with no synthetic shortcuts: a real WAV on disk is indexed
@@ -162,7 +180,7 @@ TEST_CASE ("a scanned file imported into the library sounds from host midi (C1 r
     library.setRootDirectory (root);
     library.startScan();
 
-    pumpMessages (800);   // let the background scan apply on the message thread
+    REQUIRE (pumpUntil ([&] { return ! library.isScanning(); }, 10000));   // the background scan applies on the message thread
 
     REQUIRE (! library.isScanning());
     REQUIRE (library.getEntries().size() == 1);
@@ -177,7 +195,7 @@ TEST_CASE ("a scanned file imported into the library sounds from host midi (C1 r
     REQUIRE (result.entry.fileHash == scannedHash);
 
     SamplerUi::publishImportedSample (library, result.entry, result.sample, false);
-    pumpMessages (400);   // the decoded sample must trigger a runtime rebuild
+    REQUIRE (pumpUntil ([&] { return renderNoteOn (processor, 60) > 0.01f; }, 5000));   // the decoded sample must trigger a runtime rebuild
 
     REQUIRE (library.findSample (scannedHash) != nullptr);
     REQUIRE (renderNoteOn (processor, 60) > 0.01f);   // "Sine_C4.wav" maps to C4 = 60
