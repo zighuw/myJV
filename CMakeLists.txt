@@ -16,9 +16,11 @@ FetchContent_MakeAvailable(JUCE)
 
 set(MYJV_CORE_SOURCES
     Source/DSP/Biquad.cpp
+    Source/DSP/Booster.cpp
     Source/DSP/Envelope.cpp
     Source/DSP/FXM.cpp
     Source/DSP/LFO.cpp
+    Source/DSP/RingMod.cpp
     Source/DSP/SamplePlayer.cpp
     Source/DSP/Smoother.cpp
     Source/DSP/SVF.cpp
@@ -26,6 +28,7 @@ set(MYJV_CORE_SOURCES
     Source/Engine/AuditionVoice.cpp
     Source/Engine/ModulationMatrix.cpp
     Source/Engine/SynthEngine.cpp
+    Source/Engine/TonePairProcessor.cpp
     Source/Engine/ToneVoice.cpp
     Source/Engine/VoiceManager.cpp
     Source/IO/LibraryIndex.cpp
@@ -158,6 +161,7 @@ if(BUILD_TESTING)
         Tests/smoothing_tests.cpp
         Tests/test_main.cpp
         Tests/tone_page_tests.cpp
+        Tests/tone_pair_tests.cpp
         Tests/tone_voice_tests.cpp
         Tests/voice_manager_tests.cpp
         Tests/waveform_tests.cpp
