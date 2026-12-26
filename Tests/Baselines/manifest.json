@@ -81,6 +81,110 @@
         "rmsDb": 0.1,
         "bandDb": 0.5
       }
+    },
+    {
+      "name": "structure-1",
+      "file": "structure-1.wav",
+      "frames": 72000,
+      "channels": 2,
+      "renderSha256": "c9f1f3fa50d9f839d61587d465324ac206ab899574a24d850caedb063149a63e",
+      "fileSha256": "a7f50518ecefbaef28cc036d73df3ef35e92269c6d7c28af0c5f11c8238e3ee4",
+      "rmsDb": -14.913482,
+      "peakDb": -10.140958,
+      "bandsDb": [
+        -46.363137,
+        -14.853542,
+        -44.04002,
+        -60.360111,
+        -69.691396,
+        -80.673099,
+        -93.623144,
+        -106.345385,
+        -113.055078,
+        -116.583667
+      ],
+      "tolerance": {
+        "rmsDb": 0.1,
+        "bandDb": 0.5
+      }
+    },
+    {
+      "name": "structure-2",
+      "file": "structure-2.wav",
+      "frames": 72000,
+      "channels": 2,
+      "renderSha256": "dcfd95ec8bfe33ce5063c61c47c205701ab5d1046fc2e4fc2e8d5eb34d6c8a25",
+      "fileSha256": "4df28161b2200b742508a035635758471f171a7eb1f61e8e8b87d3cd9539428c",
+      "rmsDb": -6.473964,
+      "peakDb": -2.422458,
+      "bandsDb": [
+        -37.684023,
+        -6.413095,
+        -35.84213,
+        -27.144118,
+        -45.794607,
+        -65.599194,
+        -73.225459,
+        -78.575625,
+        -81.966499,
+        -86.757764
+      ],
+      "tolerance": {
+        "rmsDb": 0.1,
+        "bandDb": 0.5
+      }
+    },
+    {
+      "name": "structure-3",
+      "file": "structure-3.wav",
+      "frames": 72000,
+      "channels": 2,
+      "renderSha256": "d44a26bcbeab0e71700338f66e46c137850c812765a3f7d533f85bd10141d621",
+      "fileSha256": "b7a0eef4d108dfba67ac8530cca8cebd9ba80465407f60d1ac33127182c764b8",
+      "rmsDb": -7.918139,
+      "peakDb": -3.775231,
+      "bandsDb": [
+        -39.143217,
+        -7.852281,
+        -37.262833,
+        -29.572983,
+        -48.187456,
+        -67.774823,
+        -75.560867,
+        -80.977872,
+        -84.385198,
+        -89.176263
+      ],
+      "tolerance": {
+        "rmsDb": 0.1,
+        "bandDb": 0.5
+      }
+    },
+    {
+      "name": "structure-4",
+      "file": "structure-4.wav",
+      "frames": 72000,
+      "channels": 2,
+      "renderSha256": "4ef59022d1e4de20a44b18dab3fe13f42ca2e68228379a8c835182375e22fc8d",
+      "fileSha256": "f6e108d06e55d70652bcc597cb2139b60323d66a16e418374556ed9e4b9ce5ec",
+      "rmsDb": -25.080166,
+      "peakDb": -10.140958,
+      "bandsDb": [
+        -63.701269,
+        -61.542126,
+        -25.467374,
+        -57.844303,
+        -65.953792,
+        -73.29246,
+        -80.746379,
+        -86.874717,
+        -88.228054,
+        -92.490169
+      ],
+      "tolerance": {
+        "rmsDb": 0.1,
+        "bandDb": 0.5
+      }
     }
   ]
 }

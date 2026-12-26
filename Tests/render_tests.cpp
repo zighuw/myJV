@@ -33,7 +33,7 @@ struct RenderCase
 {
     String name;
     int frames = 0;
-    std::function<void (ToneSnapshot&)> configure;
+    std::function<void (PatchRuntime&)> configure;
     std::vector<MidiEventSpec> midi;
     RenderRegression::Tolerance tolerance;
 };
@@ -100,8 +100,9 @@ const std::vector<RenderCase>& renderCases()
             RenderCase testCase;
             testCase.name = "modulated";
             testCase.frames = 120000;   // 2.5 s
-            testCase.configure = [] (ToneSnapshot& tone)
+            testCase.configure = [] (PatchRuntime& runtime)
             {
+                auto& tone = runtime.snapshot.tones[0];
                 tone.wg.pitchLfo1Depth = 40.0f;
                 tone.pan.lfo2Depth = 30.0f;
                 tone.lfo[1].wave = 3;   // TRIANGLE
@@ -130,8 +131,9 @@ const std::vector<RenderCase>& renderCases()
             RenderCase testCase;
             testCase.name = "wg-fxm-delay";
             testCase.frames = 72000;   // 1.5 s
-            testCase.configure = [] (ToneSnapshot& tone)
+            testCase.configure = [] (PatchRuntime& runtime)
             {
+                auto& tone = runtime.snapshot.tones[0];
                 tone.wg.waveGain = 2;   // +6 dB
                 tone.wg.fxmOn = true;
                 tone.wg.fxmColor = 3;
@@ -141,6 +143,25 @@ const std::vector<RenderCase>& renderCases()
             };
             testCase.midi = { { 0, MidiMessage::noteOn (1, 60, (uint8) 110) },
                               { 24000, MidiMessage::noteOff (1, 60) } };
+            list.push_back (std::move (testCase));
+        }
+
+        // M3-02: Structure 1-4 on the Tone 1/2 pair. Both tones play the same
+        // 100 Hz sample; tone 2 is quieter so the boosted side is identifiable.
+        for (int structure = 0; structure < 4; ++structure)
+        {
+            RenderCase testCase;
+            testCase.name = "structure-" + String (structure + 1);
+            testCase.frames = 72000;   // 1.5 s
+            testCase.configure = [structure] (PatchRuntime& runtime)
+            {
+                runtime.snapshot.tones[1] = baseTone();
+                runtime.snapshot.tones[1].tva.level = 96.0f;
+                runtime.snapshot.common.structure12 = structure;
+                runtime.snapshot.common.booster12 = 96.0f;
+            };
+            testCase.midi = { { 0, MidiMessage::noteOn (1, 60, (uint8) 110) },
+                              { 48000, MidiMessage::noteOff (1, 60) } };
             list.push_back (std::move (testCase));
         }
 
@@ -165,11 +186,15 @@ AudioBuffer<float> renderCase (const RenderCase& testCase)
     auto runtime = std::make_shared<PatchRuntime>();
     runtime->snapshot.tones[0] = baseTone();
 
-    if (testCase.configure)
-        testCase.configure (runtime->snapshot.tones[0]);
-
+    // Both Tone 1 and Tone 2 see the fixture zone; cases that leave tone 2
+    // switched off (the default) render the single-voice Type 1 path.
     runtime->zoneSets[0] = zoneSet;
     runtime->rawZoneSets[0] = zoneSet.get();
+    runtime->zoneSets[1] = zoneSet;
+    runtime->rawZoneSets[1] = zoneSet.get();
+
+    if (testCase.configure)
+        testCase.configure (*runtime);
 
     AssetReclaimer reclaimer;
     reclaimer.publish (runtime);

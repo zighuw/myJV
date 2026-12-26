@@ -18,8 +18,14 @@ constexpr int kPolicyLoudest = 1;   // "LOUDEST"
 
 void VoiceManager::prepare (double engineSampleRate) noexcept
 {
+    const auto rate = engineSampleRate > 0.0 ? engineSampleRate : 48000.0;
+
     for (auto& voice : voices)
-        voice.prepare (engineSampleRate > 0.0 ? engineSampleRate : 48000.0);
+        voice.prepare (rate);
+
+    for (auto& note : notes)
+        for (auto& pair : note.pairs)
+            pair.prepare (rate);
 
     reset();
 }
@@ -31,7 +37,7 @@ void VoiceManager::reset() noexcept
         voice.reset();
 
     for (auto& note : notes)
-        note = Note {};
+        note.clear();
 
     for (int i = 0; i < kMaxVoices; ++i)
     {
@@ -50,7 +56,7 @@ void VoiceManager::reset() noexcept
 // RT-safe
 bool VoiceManager::noteHasLiveVoice (const Note& note) const noexcept
 {
-    for (int i = 0; i < note.voiceCount; ++i)
+    for (int i = 0; i < Note::kMaxVoicesPerNote; ++i)
         if (note.voiceIndex[i] >= 0 && ! voices[note.voiceIndex[i]].finished())
             return true;
 
@@ -69,29 +75,32 @@ void VoiceManager::refreshFinishedVoices() noexcept
 
     // Drop finished slots from the notes that still hold live voices, so a slot
     // that is handed to a new note is never released, killed or measured by its
-    // previous owner (R3 S2-2).
+    // previous owner (R3 S2-2). Slots are per Tone, so clearing one keeps the
+    // Tone -> voice mapping of the remaining slots intact (M3-02).
     for (auto& note : notes)
     {
         if (! note.active)
             continue;
 
-        int kept = 0;
+        int live = 0;
 
-        for (int i = 0; i < note.voiceCount; ++i)
+        for (int i = 0; i < Note::kMaxVoicesPerNote; ++i)
         {
             const auto slot = note.voiceIndex[i];
 
-            if (slot >= 0 && ! voices[slot].finished())
-                note.voiceIndex[kept++] = slot;
+            if (slot < 0)
+                continue;
+
+            if (voices[slot].finished())
+                note.voiceIndex[i] = -1;
+            else
+                ++live;
         }
 
-        for (int i = kept; i < Note::kMaxVoicesPerNote; ++i)
-            note.voiceIndex[i] = -1;
+        note.voiceCount = live;
 
-        note.voiceCount = kept;
-
-        if (kept == 0)
-            note = Note {};
+        if (live == 0)
+            note.clear();
     }
 }
 
@@ -218,7 +227,7 @@ void VoiceManager::killNote (int noteIndex) noexcept
 {
     auto& note = notes[noteIndex];
 
-    for (int i = 0; i < note.voiceCount; ++i)
+    for (int i = 0; i < Note::kMaxVoicesPerNote; ++i)
     {
         const auto slot = note.voiceIndex[i];
 
@@ -236,7 +245,7 @@ void VoiceManager::killNote (int noteIndex) noexcept
         voiceNote[slot] = -1;
     }
 
-    note = Note {};
+    note.clear();
 }
 
 // RT-safe
@@ -289,9 +298,10 @@ int VoiceManager::startNote (const PatchRuntime& runtime, int midiNote, int velo
         killNote (victim);
     }
 
-    // 4. Bind one voice per enabled tone.
+    // 4. Bind one voice per enabled tone; slots are indexed by Tone so the
+    // Tone pairs map directly onto the pair processors (M3-02).
     auto& note = notes[noteIndex];
-    note = Note {};
+    note.clear();
 
     const auto velocityFloat = (float) std::clamp (velocity, 0, 127) / 127.0f;
     int assigned = 0;
@@ -329,12 +339,13 @@ int VoiceManager::startNote (const PatchRuntime& runtime, int midiNote, int velo
 
         voiceNote[slot] = noteIndex;
         voiceRuntimeId[slot] = runtime.id;
-        note.voiceIndex[assigned++] = slot;
+        note.voiceIndex[enabledTones[i]] = slot;
+        ++assigned;
     }
 
     if (assigned == 0)
     {
-        note = Note {};
+        note.clear();
         return 0;
     }
 
@@ -366,7 +377,7 @@ void VoiceManager::releaseNote (int midiNote, int channel) noexcept
 
         note.held = false;
 
-        for (int i = 0; i < note.voiceCount; ++i)
+        for (int i = 0; i < Note::kMaxVoicesPerNote; ++i)
             if (note.voiceIndex[i] >= 0)
                 voices[note.voiceIndex[i]].release();
     }
@@ -398,12 +409,36 @@ void VoiceManager::beginBlock() noexcept
 
         auto level = 0.0f;
 
-        for (int i = 0; i < note.voiceCount; ++i)
+        for (int i = 0; i < Note::kMaxVoicesPerNote; ++i)
             if (note.voiceIndex[i] >= 0 && ! voices[note.voiceIndex[i]].finished())
                 level = std::max (level, voices[note.voiceIndex[i]].currentGain());
 
         note.level = level;
+
+        // M3-02 (D1): structure and booster level are read once per block from
+        // the note's captured runtime. The active runtime's snapshot is
+        // refreshed every block (hot updates follow); a retired runtime keeps
+        // its frozen snapshot (Patch Remain).
+        if (note.runtime != nullptr)
+        {
+            const auto& common = note.runtime->snapshot.common;
+            note.pairs[0].beginBlock (common.structure12 + 1, common.booster12 / 127.0f);
+            note.pairs[1].beginBlock (common.structure34 + 1, common.booster34 / 127.0f);
+        }
     }
+}
+
+namespace
+{
+// Single-voice fallback (Type 1 semantics): used when a note holds only one
+// voice of a Tone pair, and for killed voices that outlive their note.
+// RT-safe.
+inline void renderSingleVoice (ToneVoice& voice, BusBuffers& cursor) noexcept
+{
+    voice.updateModulators();
+    const auto sample = voice.processTVA (voice.processTVF (voice.processWG()));
+    voice.addToBus (sample, cursor);
+}
 }
 
 // RT-safe
@@ -431,15 +466,35 @@ void VoiceManager::render (const BusBuffers& buses, int startSample, int numSamp
             cursor.r[bus] = buses.r[bus] != nullptr ? buses.r[bus] + startSample + i : nullptr;
         }
 
-        for (auto& voice : voices)
+        // M3-02: render each note through its Tone pairs in structure order
+        // (architecture 5.10). A pair with only one live voice falls back to
+        // the Type 1 single-voice path.
+        for (auto& note : notes)
         {
-            if (voice.finished())
+            if (! note.active)
                 continue;
 
-            voice.updateModulators();
-            const auto sample = voice.processTVA (voice.processTVF (voice.processWG()));
-            voice.addToBus (sample, cursor);
+            for (int pair = 0; pair < Note::kMaxPairs; ++pair)
+            {
+                const auto slot1 = note.voiceIndex[pair * 2];
+                const auto slot2 = note.voiceIndex[pair * 2 + 1];
+                const auto live1 = slot1 >= 0 && ! voices[slot1].finished();
+                const auto live2 = slot2 >= 0 && ! voices[slot2].finished();
+
+                if (live1 && live2)
+                    note.pairs[pair].renderSample (voices[slot1], voices[slot2], cursor);
+                else if (live1)
+                    renderSingleVoice (voices[slot1], cursor);
+                else if (live2)
+                    renderSingleVoice (voices[slot2], cursor);
+            }
         }
+
+        // Stolen voices (KillFading) are no longer owned by a note but still
+        // have to finish their fade-out.
+        for (int slot = 0; slot < kMaxVoices; ++slot)
+            if (voiceNote[slot] < 0 && ! voices[slot].finished())
+                renderSingleVoice (voices[slot], cursor);
     }
 }
 

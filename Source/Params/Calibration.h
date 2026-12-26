@@ -88,4 +88,13 @@ inline constexpr double kPanSmoothingMs = 10.0;
 inline constexpr double kOutputLevelSmoothingMs = 10.0;
 inline constexpr double kCutoffSmoothingMs = 5.0;
 inline constexpr double kResonanceSmoothingMs = 5.0;
+
+// Tone pair Structure 1-4 (architecture 5.10; provisional, re-evaluated in M6-01).
+// Booster: drive = 1 + level01 * kBoosterDriveMax, out = tanh(drive*x)/tanh(drive)
+// at kBoosterOversampleFactor x oversampling. RingMod: a*b, first-order DC
+// block at kRingModDcBlockHz, then tanh(x * kRingModSoftClip).
+inline constexpr float kBoosterDriveMax = 6.0f;
+inline constexpr int kBoosterOversampleFactor = 2;
+inline constexpr double kRingModDcBlockHz = 20.0;
+inline constexpr float kRingModSoftClip = 1.0f;
 }
